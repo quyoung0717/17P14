@@ -1,0 +1,78 @@
+#include <Servo.h>
+
+// Arduino pin assignment
+#define PIN_IR    A0        // IR sensor at Pin A0
+#define PIN_LED   9
+#define PIN_SERVO 10
+
+
+#define _DUTY_MIN 550
+#define _DUTY_NEU 1500
+#define _DUTY_MAX 2400
+
+
+// 센서가 실제로 잘 나오는 구간 (10cm ~ 25cm)
+// 25cm에서 시리얼에 찍힌 dist_raw 값으로 아래 숫자를 바꿔 넣어도 됨
+#define _DIST_MIN  100.0   // 100 mm = 10 cm
+#define _DIST_MAX  240.0   // 250.0 대신 실측값에 맞춰서 약간 줄임
+
+// 필터/주기 설정
+#define EMA_ALPHA     0.3   // 0.2~0.5 사이 아무거나
+#define LOOP_INTERVAL 20    // 20ms마다 실행
+
+Servo myservo;
+unsigned long last_loop_time = 0;   // ms 단위
+
+float dist_prev = _DIST_MIN;  // 범위 밖일 때 유지할 값
+float dist_ema  = _DIST_MIN;  // EMA 결과 저장용
+
+void setup()
+{
+  pinMode(PIN_LED, OUTPUT);
+
+  myservo.attach(PIN_SERVO);
+  myservo.writeMicroseconds(_DUTY_NEU);   // 시작할 때 가운데로
+
+  Serial.begin(1000000);   // 시리얼 플로터용
+}
+
+void loop()
+{
+  unsigned long time_curr = millis();
+  int duty;
+  float a_value, dist_raw;
+
+  // 1) 주기 맞춰서 실행
+  if (time_curr < (last_loop_time + LOOP_INTERVAL))
+    return;
+  last_loop_time += LOOP_INTERVAL;
+
+  // 2) IR 센서 읽기
+  a_value = analogRead(PIN_IR);
+
+  // a_value가 너무 작으면 공식이 터져서 방어
+  if (a_value < 10) a_value = 10;
+
+  // 3) 아날로그 값 → 거리(mm)로 변환
+  dist_raw = ((6762.0 / (a_value - 9.0)) - 4.0) * 10.0;
+
+  // 4) 범위 필터 + LED 제어
+  bool in_range = true;
+  if (dist_raw < _DIST_MIN || dist_raw > _DIST_MAX) {
+    // 범위 벗어나면 직전 값 그대로
+    dist_raw = dist_prev;
+    in_range = false;
+  } else {
+    // 범위 안이면 그 값을 저장
+    dist_prev = dist_raw;
+  }
+  digitalWrite(PIN_LED, in_range ? HIGH : LOW);
+
+  // 5) EMA 필터 적용
+  dist_ema = EMA_ALPHA * dist_raw + (1.0 - EMA_ALPHA) * dist_ema;
+
+  // 6) 거리(mm) → 서보 듀티로 선형 변환
+  // duty = _DUTY_MIN + (dist_ema - _DIST_MIN) * (_DUTY_MAX - _DUTY_MIN) / (_DIST_MAX - _DIST_MIN);
+  duty = _DUTY_MIN
+       + (int)((dist_ema - _DIST_MIN) * (float)(_DUTY_MAX - _DUTY_MIN)
+               / (_DIST_MAX - _DIST_MIN));
